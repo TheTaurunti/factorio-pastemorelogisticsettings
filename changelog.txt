@@ -1,8 +1,10 @@
 ---------------------------------------------------------------------------------------------------
 Version: 1.1.2
-Date: 2026-11-24
+Date: 2026-11-27
   Features:
     - Version update for 2.1
+    - Added player setting to modify ingred/product signal magnitude during type 2 and 3 combinator paste behavior
+    - You can now copy settings from a furnace which has finished working
 ---------------------------------------------------------------------------------------------------
 Version: 1.1.1
 Date: 2025-04-06
