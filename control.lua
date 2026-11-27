@@ -4,23 +4,27 @@
 
 local _is_info_copied = false
 
-local _recipe = nil
-local _has_ingredients = nil
+local _recipe_prototype = nil
+
 local _item_product_prototypes = nil
 local _current_product_index = nil
 
 local _quality_name = nil
 local _item_flying_text_name = nil
 
+-- Maybe don't need this field, if logic timing between pmls-paste and entity-settings-pasted doesn't matter.
+-- >> Can paste onto inserters after later segment always maybe? I might've had to set it up this way because
+-- ... the event doesn't fire properly for one of the two cases?
 local _last_copied_from = nil
 
 local _paste_variants_tracker = {}
 
+
 local function clear_copied_info()
   _is_info_copied = false
 
-  _recipe = nil
-  _has_ingredients = nil
+  _recipe_prototype = nil
+
   _item_product_prototypes = nil
   _current_product_index = nil
 
@@ -171,15 +175,151 @@ local function recipe_has_ingredients(recipe_prototype)
   return #ingredients > 0
 end
 
-local function recipe_has_products(recipe_prototype)
-  local products = recipe_prototype.products
-  if (products == nil) then return false end
-  return #products > 0
+local function clear_logi_point_sections(logi_point)
+  for i = logi_point.sections_count, 1, -1 do
+    logi_point.remove_section(i)
+  end
 end
+
+local function goto_next_paste_variant_number(paste_type_name, max_variants)
+  if (not _paste_variants_tracker[paste_type_name])
+  then
+    _paste_variants_tracker[paste_type_name] = 0
+  end
+
+  local next_variant_index = _paste_variants_tracker[paste_type_name] + 1
+  next_variant_index = (next_variant_index > max_variants) and 1 or next_variant_index
+  _paste_variants_tracker[paste_type_name] = next_variant_index
+  return next_variant_index
+end
+
+-- signal_details is an array of { name="", type="<item/fluid>" }. Optionally include "amount" as field for each object.
+local function set_logi_point_section_signals(signal_details, section, quality_to_set, override_amount)
+  local index = 1
+  for _, ingred in ipairs(signal_details) do
+    section.set_slot(index, {
+      min = override_amount or ingred.amount or 1,
+      value = { type = ingred.type, name = ingred.name, quality = quality_to_set }
+    })
+    index = index + 1
+  end
+end
+
+-- Logistic points were beautifully set up in 2.0, applies ...
+-- ... to combinators and logistic chests both!
+local function set_logistic_point_values(logi_point, ingreds_or_products, optional_params)
+  optional_params = optional_params or {}
+  local quals = optional_params.qualities or { _quality_name }
+  local mult = optional_params.multiplier or 1
+  local override_amount = optional_params.override_amount
+
+  for _, qual_name in ipairs(quals) do
+    local qual_section = logi_point.add_section()
+    set_logi_point_section_signals(ingreds_or_products, qual_section, qual_name, override_amount)
+    qual_section.multiplier = mult
+  end
+end
+
 
 -- ===============
 -- Main Logic Here
 -- ===============
+
+local function entity_with_recipe_copy_logic(entity, event)
+  local copied_recipe_prototype = nil
+  local copied_quality_name = nil
+  
+
+  -- ===========================
+  -- Step 1: Acquire recipe info
+  -- ===========================
+
+  -- Start off by trying to get current recipe, most likely to apply.
+  -- https://lua-api.factorio.com/stable/classes/LuaEntity.html#get_recipe
+  -- Returns "LuaRecipe, LuaQualityPrototype"
+  local recipe, quality = entity.get_recipe()
+  if (recipe)
+  then
+    copied_recipe_prototype = recipe.prototype
+    copied_quality_name = quality.name
+  else
+    -- Mainly guards against assemblers which do not have a recipe set.
+    -- >> Trying to access "previous_recipe" there will throw error.
+    if (entity.type ~= "furnace")
+    then
+      clear_copied_info()
+      return false
+    end
+
+    -- Furnaces which finish active crafts store that finished recipe as "previous"...
+    -- ... and DON'T have a valid "current" recipe to use.
+    -- https://lua-api.factorio.com/stable/classes/LuaEntity.html#previous_recipe
+    -- Returns "LuaRecipePrototype, LuaQualityPrototype"
+    -- ... (actually returns a pair of union types that resolve to the above, validated through debugging)
+    local recipeID_qualID_pair = entity.previous_recipe
+
+    if (recipeID_qualID_pair)
+    then
+      copied_recipe_prototype = recipeID_qualID_pair.name
+      copied_quality_name = recipeID_qualID_pair.quality.name
+    else
+      -- Couldn't find any usable copy data from this entity.
+      clear_copied_info()
+      return false
+    end
+  end
+
+
+  -- ========================================================
+  -- Step 2: Analyze & deduce further information from recipe
+  -- ========================================================
+
+  -- Now record the information of the recipe
+  local item_products = {}
+  for _, product in ipairs(copied_recipe_prototype.products) do
+    if (product.type == "item")
+    then
+      table.insert(item_products, prototypes.item[product.name])
+    end
+  end
+
+  -- A recipe with no item outputs is not relevant for the...
+  -- ... features which this mod provides.
+  if (#item_products == 0) then return false end
+
+  -- when re-copying from machine, rotate to next product
+  if (_is_info_copied and (copied_recipe_prototype.name == _recipe_prototype.name) and (copied_quality_name == _quality_name))
+  then
+    -- fmod here is essentially the modulo operator
+    -- https://stackoverflow.com/questions/9695697/lua-replacement-for-the-operator
+    _current_product_index = math.fmod(_current_product_index, #_item_product_prototypes) + 1
+    _item_flying_text_name = format_flying_text_item_name(_item_product_prototypes[_current_product_index].name,
+      _quality_name)
+    _paste_variants_tracker = {}
+    return true
+  end
+
+
+  -- =====================================================
+  -- Step 3: Record accumulated information for mod to use
+  -- =====================================================
+
+  _is_info_copied = true
+
+  _recipe_prototype = copied_recipe_prototype
+
+  _item_product_prototypes = item_products
+  _current_product_index = 1
+
+  _quality_name = copied_quality_name
+  _item_flying_text_name = format_flying_text_item_name(_item_product_prototypes[_current_product_index].name, _quality_name)
+
+  _last_copied_from = entity.type
+  _paste_variants_tracker = {}
+
+  return true
+end
+
 
 
 local function inserter_paste_logic(event, inserter)
@@ -218,20 +358,21 @@ local function inserter_paste_logic(event, inserter)
     return (#at_pickup > 0 and at_pickup[1]) or nil
   end
 
-  -- Firstly, set filters to override the vanilla behavior of ingredients-as-filters
+
+  -- Clear filters from inserter because it is annoying when dealing with quality
   local num_filters = inserter.filter_slot_count
   if (num_filters and num_filters > 0)
   then
-    -- first filter set to output item
-    inserter.set_filter(1, { name = _item_product_prototypes[_current_product_index].name, quality = _quality_name })
+    -- Would be good to have as a mod option. Maybe cycle through potential quality outputs...
+    -- ... in a similar way to how I cycle on combinators?
 
-    -- clear remaining filters
-    for i = 2, num_filters, 1 do
+    -- Clear filters on the inserter
+    for i = 1, num_filters, 1 do
       inserter.set_filter(i, nil)
     end
 
     inserter.inserter_filter_mode = "whitelist"
-    inserter.use_filters = true
+    inserter.use_filters = false
   end
 
   -- Check #1 - Can I work with this inserter?
@@ -252,6 +393,7 @@ local function inserter_paste_logic(event, inserter)
   -- Set the circuit condition
   set_enable_condition(event, inserter, circuit_condition_comparator)
 end
+
 
 
 local function transport_belt_paste_logic(event, belt)
@@ -297,81 +439,26 @@ end
 
 
 
-
--- ========================================================================================
--- ========================================================================================
--- ========================================================================================
--- ========================================================================================
--- Instead of setting a field on the logi point, why don't I just track how many pastes?
--- ========================================================================================
--- ========================================================================================
--- ========================================================================================
--- ========================================================================================
-
-local function clear_logi_point_sections(logi_point)
-  for i = logi_point.sections_count, 1, -1 do
-    logi_point.remove_section(i)
-  end
-end
-
-local function get_next_paste_variant_number(type, max_variants)
-  if (not _paste_variants_tracker[type])
-  then
-    _paste_variants_tracker[type] = 0
-  end
-
-  local next = _paste_variants_tracker[type] + 1
-  next = (next > max_variants) and 1 or next
-  _paste_variants_tracker[type] = next
-  return next
-end
-
--- signal_details is an array of { name="", type="<item/fluid>" }. Optionally include "amount" as field for each object.
-local function set_logi_point_section_signals(signal_details, section, quality_to_set, override_amount)
-  local index = 1
-  for _, ingred in ipairs(signal_details) do
-    section.set_slot(index, {
-      min = override_amount or ingred.amount or 1,
-      value = { type = ingred.type, name = ingred.name, quality = quality_to_set }
-    })
-    index = index + 1
-  end
-end
-
-
-local function set_logistic_point_values(logi_point, ingreds_or_products, optional_params)
-  optional_params = optional_params or {}
-  local quals = optional_params.qualities or { _quality_name }
-  local mult = optional_params.multiplier or 1
-  local override_amount = optional_params.override_amount
-
-  for _, qual_name in ipairs(quals) do
-    local qual_section = logi_point.add_section()
-    set_logi_point_section_signals(ingreds_or_products, qual_section, qual_name, override_amount)
-    qual_section.multiplier = mult
-  end
-end
-
 -- Setting combinator outputs as ingredients of the recipe
 local function combinator_paste_logic(event, combinator)
   if (not _is_info_copied) then return end
 
   -- Identify next pasting behavior to use
   local max_combinator_paste_variants = 3
-  local next_value_set = get_next_paste_variant_number("combinator", max_combinator_paste_variants)
+  local next_value_set = goto_next_paste_variant_number("combinator", max_combinator_paste_variants)
 
   -- Set up params for generalized logi point
-  local ingredients = (_has_ingredients and _recipe.prototype.ingredients) or {}
+  local ingredients = (recipe_has_ingredients(_recipe_prototype) and _recipe_prototype.ingredients) or {}
   local inputs_outputs_to_use = {
     [1] = ingredients,
     [2] = ingredients,
-    [3] = _recipe.prototype.products
+    [3] = _recipe_prototype.products
   }
   local params = {}
   if (next_value_set > 1)
   then
     params.qualities = get_qualities()
-    params.override_amount = -15
+    params.override_amount = game.players[event.player_index].mod_settings["PasteMoreLogisticSettings-combinator-mult-for-stack-inserters"].value * -1
   end
 
   -- https://lua-api.factorio.com/stable/classes/LuaConstantCombinatorControlBehavior.html
@@ -386,6 +473,7 @@ local function combinator_paste_logic(event, combinator)
 end
 
 
+
 local function buffer_chest_paste_logic(event, chest)
   if (not _is_info_copied) then return end
 
@@ -395,7 +483,7 @@ local function buffer_chest_paste_logic(event, chest)
 
   -- Check for which paste type to do. Also clears existing requests
   local max_buffer_paste_variants = 2
-  local next_value_set = get_next_paste_variant_number("buffer", max_buffer_paste_variants)
+  local next_value_set = goto_next_paste_variant_number("buffer", max_buffer_paste_variants)
 
   -- Set up params for generalized logi point
   local item_set = { { name = _item_product_prototypes[_current_product_index].name, type = "item" } }
@@ -424,69 +512,6 @@ local function buffer_chest_paste_logic(event, chest)
 end
 
 
-
-local function entity_with_recipe_copy_logic(entity)
-  -- Returns "LuaRecipe, LuaQualityPrototype"
-  local recipe, quality = entity.get_recipe()
-
-  -- No recipe set, good to reset data
-  if (not recipe) then
-    clear_copied_info()
-    return false
-  end
-
-  -- when re-copying from machine, rotate to next product
-  if (_is_info_copied and (recipe.prototype.name == _recipe.prototype.name) and (quality.name == _quality_name))
-  then
-    -- fmod here is essentially the modulo operator
-    -- https://stackoverflow.com/questions/9695697/lua-replacement-for-the-operator
-    _current_product_index = math.fmod(_current_product_index, #_item_product_prototypes) + 1
-    _item_flying_text_name = format_flying_text_item_name(_item_product_prototypes[_current_product_index].name,
-      _quality_name)
-    _paste_variants_tracker = {}
-    return true
-  end
-
-
-  -- If recipe has no output, there is no reason to copy it's information
-  if (not recipe_has_products(recipe.prototype))
-  then
-    clear_copied_info()
-    return false
-  end
-
-  -- Now record the information of the recipe
-  local item_products = {}
-  for _, product in ipairs(recipe.prototype.products) do
-    if (product.type == "item")
-    then
-      table.insert(item_products, prototypes.item[product.name])
-    end
-  end
-  if (#item_products == 0) then return false end
-
-
-  -- Everything is good for new info to copy. Make it happen!
-  _is_info_copied = true
-
-  _recipe = recipe
-  _has_ingredients = recipe_has_ingredients(recipe.prototype)
-
-  _item_product_prototypes = item_products
-  _current_product_index = 1
-
-  _quality_name = quality.name
-  _item_flying_text_name = format_flying_text_item_name(_item_product_prototypes[_current_product_index].name,
-    _quality_name)
-
-
-  _last_copied_from = entity.type
-  _paste_variants_tracker = {}
-
-  return true
-end
-
-
 -- =================
 -- Event Definitions
 -- =================
@@ -507,27 +532,32 @@ local _VALID_PMLS_COPY_TARGETS = {
 
 
 script.on_event("pmls-copy", function(event)
+  -- Trying to access a nil entity later throws error, therefore...
+  -- ... we have to check for that and potentially clear data here
+  -- >> Also, we don't need a "failed" message when player is clicking...
+  -- ... empty space, they obv aren't trying to copy anything there
   local entity = game.players[event.player_index].selected
   if (not entity) then
     clear_copied_info()
     return
   end
 
-
   local settings_copy_function = _VALID_PMLS_COPY_TARGETS[entity.prototype.type]
   if (not settings_copy_function) then return end
 
-
-  local settings_copy_was_successful = settings_copy_function(entity)
-  local text = "[virtual-signal=signal-red]"
+  local feedback_text = nil
+  local settings_copy_was_successful = settings_copy_function(entity, event)
   if (settings_copy_was_successful)
   then
     local variant_text = "(" .. _current_product_index .. "/" .. #_item_product_prototypes .. ")"
-    text = _item_flying_text_name .. "[virtual-signal=signal-green]" .. variant_text
+    feedback_text = _item_flying_text_name .. "[virtual-signal=signal-green]" .. variant_text
+  else
+    feedback_text = "[virtual-signal=signal-red]"
+    clear_copied_info()
   end
 
-  -- Give player feedback
-  create_flying_text(event, text, entity.position)
+  -- Give player feedback on their copy attempt
+  create_flying_text(event, feedback_text, entity.position)
 end)
 
 
@@ -595,7 +625,7 @@ script.on_event(defines.events.on_entity_settings_pasted, function(event)
   if (_last_copied_from ~= "furnace")
   then
     -- This has to be done here rather than in pmls-paste, otherwise...
-    -- ... vanilla behavior of inserter filters set as ingredients occurs
+    -- ... vanilla behavior of inserter filters overwrite the mod's action
     if (entity.prototype.type == "inserter")
     then
       inserter_paste_logic(event, entity)
