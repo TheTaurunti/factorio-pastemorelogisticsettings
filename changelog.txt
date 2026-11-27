@@ -29,16 +29,6 @@ Date: 2025-03-29
     - Pasting onto inserters now properly sets filters as the assembler's output
     - Pasting onto constant combinators sets values equal to assembler's ingredients. Repeat pasting includes a section for each quality in the game. Useful for stack inserters.
 ---------------------------------------------------------------------------------------------------
-Version: 1.0.7
-Date: 2025-01-23
-  Features:
-    - Functionality removed, repurposed as stub mod pointing to ELC.
----------------------------------------------------------------------------------------------------
-Version: 1.0.6
-Date: 2024-11-20
-  Features:
-    - Notification for mod deprecation
----------------------------------------------------------------------------------------------------
 Version: 1.0.5
 Date: 2024-10-29
   Features:
