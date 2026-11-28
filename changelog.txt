@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+Version: 1.1.3
+Date: 2026-11-27
+  Features:
+    - Mod clears it's stored info so that you can paste to an inserter and then copy that inserter settings to others with base game functions
+---------------------------------------------------------------------------------------------------
 Version: 1.1.2
 Date: 2026-11-27
   Features:

@@ -537,13 +537,20 @@ script.on_event("pmls-copy", function(event)
   -- >> Also, we don't need a "failed" message when player is clicking...
   -- ... empty space, they obv aren't trying to copy anything there
   local entity = game.players[event.player_index].selected
-  if (not entity) then
+  if (not entity) 
+  then
     clear_copied_info()
     return
   end
 
   local settings_copy_function = _VALID_PMLS_COPY_TARGETS[entity.prototype.type]
-  if (not settings_copy_function) then return end
+  if (not settings_copy_function) 
+  then
+    -- Trying to copy from something that can't be copied should also clear the data...
+    -- ... so as to not interfere with other copying
+    clear_copied_info()
+    return
+  end
 
   local feedback_text = nil
   local settings_copy_was_successful = settings_copy_function(entity, event)
